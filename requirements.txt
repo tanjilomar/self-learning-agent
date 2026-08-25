@@ -1,0 +1,7 @@
+fastapi
+uvicorn
+litellm
+chromadb
+tavily-python
+python-dotenv
+pydantic
