@@ -71,6 +71,8 @@ LLM_MODEL=openrouter/openai/gpt-4o
 
 ```bash
 uvicorn main:app --reload --host 0.0.0.0 --port 8000
+# or:
+python main.py
 ```
 
 Interactive docs: [http://localhost:8000/docs](http://localhost:8000/docs)
@@ -106,32 +108,40 @@ Workflow:
 
 ## API usage
 
-### Ask a question
-
-```bash
-curl -X POST http://localhost:8000/ask \
-  -H "Content-Type: application/json" \
-  -d '{"question": "What is ChromaDB used for?"}'
-```
-
-Optional body fields:
-
-- `model` — override the OpenRouter model for this request
-- `use_web` — set `false` to skip Tavily (default `true`)
-- `remember` — set `false` to skip writing the Q&A into memory (default `true`)
-
-### Inspect memory
-
-```bash
-curl -X POST http://localhost:8000/memory/search \
-  -H "Content-Type: application/json" \
-  -d '{"query": "ChromaDB", "n_results": 3}'
-```
-
 ### Health check
 
 ```bash
-curl http://localhost:8000/health
+curl http://localhost:8000/api/v1/health
 ```
 
-Vector data is persisted under `./chroma_db/` by default.
+### Chat
+
+```bash
+curl -X POST http://localhost:8000/api/v1/chat \
+  -H "Content-Type: application/json" \
+  -d '{"query": "What is ChromaDB used for?", "model_override": null, "user_id": "demo"}'
+```
+
+Response shape:
+
+```json
+{
+  "response": "...",
+  "retrieved_memories": [{"fact": "...", "source": "...", "timestamp": "...", "relevance": 0.9}],
+  "model_used": "openrouter/openai/gpt-4o"
+}
+```
+
+### Learn (force a fact into memory)
+
+```bash
+curl -X POST http://localhost:8000/api/v1/learn \
+  -H "Content-Type: application/json" \
+  -d '{"fact": "The project uses ChromaDB for vector memory.", "category": "architecture"}'
+```
+
+Or run the app directly:
+
+```bash
+python main.py
+```

@@ -62,12 +62,13 @@ class AgentRunner:
         *,
         use_web: bool | None = None,
         remember: bool | None = None,
+        user_id: str | None = None,
     ) -> dict[str, Any]:
         """
         Execute the full self-learning workflow for ``user_query``.
 
-        Returns a dict with ``answer``, ``model``, ``sources``, ``memory_hits``,
-        ``web_hits``, and ``remembered``.
+        Returns a dict with ``answer``/``response``, ``model``/``model_used``,
+        ``retrieved_memories``, ``sources``, ``web_hits``, and ``remembered``.
         """
         query = user_query.strip()
         if not query:
@@ -124,13 +125,17 @@ class AgentRunner:
         remembered = False
         if allow_persist and answer:
             fact = f"Q: {query}\nA: {answer}"
-            store_memory(fact, source="agent_output")
+            source = f"agent_output:{user_id}" if user_id else "agent_output"
+            store_memory(fact, source=source)
             remembered = True
 
         # 5) Return final answer to user.
         return {
             "answer": answer,
+            "response": answer,
             "model": used_model,
+            "model_used": used_model,
+            "retrieved_memories": memories,
             "sources": sources,
             "memory_hits": len(memories),
             "web_hits": web_hits,

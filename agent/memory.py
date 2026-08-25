@@ -54,13 +54,18 @@ def init_memory(
     _get_collection(persist_directory, collection_name)
 
 
-def store_memory(fact_text: str, source: str = "user_input") -> str:
+def store_memory(
+    fact_text: str,
+    source: str = "user_input",
+    category: str | None = None,
+) -> str:
     """
     Generate embeddings and store a newly learned fact in ChromaDB.
 
     Args:
         fact_text: Free-form fact / Q&A text to remember.
         source: Provenance tag (e.g. ``user_input``, ``web_search``, ``agent_output``).
+        category: Optional category label for the fact.
 
     Returns:
         The document ID assigned to this memory entry.
@@ -69,15 +74,17 @@ def store_memory(fact_text: str, source: str = "user_input") -> str:
     doc_id = str(uuid.uuid4())
     timestamp = datetime.now(timezone.utc).isoformat()
 
+    meta: dict[str, Any] = {
+        "source": source,
+        "timestamp": timestamp,
+    }
+    if category:
+        meta["category"] = category
+
     collection.add(
         ids=[doc_id],
         documents=[fact_text],
-        metadatas=[
-            {
-                "source": source,
-                "timestamp": timestamp,
-            }
-        ],
+        metadatas=[meta],
     )
     return doc_id
 
@@ -107,14 +114,15 @@ def recall_context(user_query: str, limit: int = 3) -> list[dict[str, Any]]:
         meta = meta or {}
         # Cosine distance → relevance score (1 = identical).
         relevance = max(0.0, 1.0 - float(distance))
-        results.append(
-            {
-                "fact": doc,
-                "source": meta.get("source", "unknown"),
-                "timestamp": meta.get("timestamp", ""),
-                "relevance": relevance,
-            }
-        )
+        item: dict[str, Any] = {
+            "fact": doc,
+            "source": meta.get("source", "unknown"),
+            "timestamp": meta.get("timestamp", ""),
+            "relevance": relevance,
+        }
+        if meta.get("category"):
+            item["category"] = meta["category"]
+        results.append(item)
     return results
 
 
