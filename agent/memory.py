@@ -1,93 +1,131 @@
 """
 ChromaDB-backed vector memory for the self-learning agent.
 
-Stores past Q&A pairs so the agent can retrieve relevant context on future
-queries instead of always hitting the LLM or the web.
+Persistent client stores newly learned facts with timestamps so the agent can
+``recall_context`` on later queries.
 """
 
 from __future__ import annotations
 
 import uuid
+from datetime import datetime, timezone
 from typing import Any
 
 import chromadb
 from chromadb.config import Settings
 
+# Module-level persistent client / collection (initialized on first use).
+_client: chromadb.PersistentClient | None = None
+_collection: Any = None
 
-class MemoryStore:
-    """Persistent vector memory using a local ChromaDB collection."""
+DEFAULT_PERSIST_DIRECTORY = "./chroma_db"
+DEFAULT_COLLECTION_NAME = "agent_memory"
 
-    def __init__(
-        self,
-        persist_directory: str = "./chroma_db",
-        collection_name: str = "agent_memory",
-    ) -> None:
-        # Persist to disk so the agent "remembers" across restarts.
-        self._client = chromadb.PersistentClient(
-            path=persist_directory,
-            settings=Settings(anonymized_telemetry=False),
+
+def _get_collection(
+    persist_directory: str = DEFAULT_PERSIST_DIRECTORY,
+    collection_name: str = DEFAULT_COLLECTION_NAME,
+):
+    """Lazily initialize a persistent ChromaDB client and collection."""
+    global _client, _collection
+    if _collection is not None:
+        return _collection
+
+    _client = chromadb.PersistentClient(
+        path=persist_directory,
+        settings=Settings(anonymized_telemetry=False),
+    )
+    # Default embedding function generates vectors when documents are added/queried.
+    _collection = _client.get_or_create_collection(
+        name=collection_name,
+        metadata={"hnsw:space": "cosine"},
+    )
+    return _collection
+
+
+def init_memory(
+    persist_directory: str = DEFAULT_PERSIST_DIRECTORY,
+    collection_name: str = DEFAULT_COLLECTION_NAME,
+) -> None:
+    """Explicitly initialize (or re-initialize) the persistent ChromaDB client."""
+    global _client, _collection
+    _client = None
+    _collection = None
+    _get_collection(persist_directory, collection_name)
+
+
+def store_memory(fact_text: str, source: str = "user_input") -> str:
+    """
+    Generate embeddings and store a newly learned fact in ChromaDB.
+
+    Args:
+        fact_text: Free-form fact / Q&A text to remember.
+        source: Provenance tag (e.g. ``user_input``, ``web_search``, ``agent_output``).
+
+    Returns:
+        The document ID assigned to this memory entry.
+    """
+    collection = _get_collection()
+    doc_id = str(uuid.uuid4())
+    timestamp = datetime.now(timezone.utc).isoformat()
+
+    collection.add(
+        ids=[doc_id],
+        documents=[fact_text],
+        metadatas=[
+            {
+                "source": source,
+                "timestamp": timestamp,
+            }
+        ],
+    )
+    return doc_id
+
+
+def recall_context(user_query: str, limit: int = 3) -> list[dict[str, Any]]:
+    """
+    Search ChromaDB and return relevant past facts for ``user_query``.
+
+    Each result contains ``fact``, ``source``, ``timestamp``, and ``relevance``.
+    """
+    collection = _get_collection()
+    if collection.count() == 0:
+        return []
+
+    raw = collection.query(
+        query_texts=[user_query],
+        n_results=min(limit, collection.count()),
+        include=["documents", "metadatas", "distances"],
+    )
+
+    documents = (raw.get("documents") or [[]])[0]
+    metadatas = (raw.get("metadatas") or [[]])[0]
+    distances = (raw.get("distances") or [[]])[0]
+
+    results: list[dict[str, Any]] = []
+    for doc, meta, distance in zip(documents, metadatas, distances):
+        meta = meta or {}
+        # Cosine distance → relevance score (1 = identical).
+        relevance = max(0.0, 1.0 - float(distance))
+        results.append(
+            {
+                "fact": doc,
+                "source": meta.get("source", "unknown"),
+                "timestamp": meta.get("timestamp", ""),
+                "relevance": relevance,
+            }
         )
-        self._collection = self._client.get_or_create_collection(
-            name=collection_name,
-            metadata={"hnsw:space": "cosine"},
+    return results
+
+
+def format_memory_context(memories: list[dict[str, Any]]) -> str:
+    """Turn recalled facts into a prompt-ready context block."""
+    if not memories:
+        return ""
+    lines = ["Relevant facts from memory:"]
+    for i, mem in enumerate(memories, start=1):
+        lines.append(
+            f"{i}. [{mem.get('source', 'unknown')}] {mem['fact']} "
+            f"(relevance={mem.get('relevance', 0):.2f})"
         )
-
-    def remember(self, question: str, answer: str, metadata: dict[str, Any] | None = None) -> str:
-        """
-        Store a question/answer pair for future retrieval.
-
-        Returns the document ID assigned to this memory.
-        """
-        doc_id = str(uuid.uuid4())
-        meta = {"question": question, **(metadata or {})}
-        # ChromaDB embeds documents with its default embedding function.
-        self._collection.add(
-            ids=[doc_id],
-            documents=[f"Q: {question}\nA: {answer}"],
-            metadatas=[meta],
-        )
-        return doc_id
-
-    def recall(self, query: str, n_results: int = 3, min_relevance: float = 0.5) -> list[dict[str, Any]]:
-        """
-        Retrieve the most relevant memories for a query.
-
-        ChromaDB returns cosine *distances* (lower = more similar). We convert
-        them to a 0–1 relevance score and filter below ``min_relevance``.
-        """
-        if self._collection.count() == 0:
-            return []
-
-        raw = self._collection.query(
-            query_texts=[query],
-            n_results=min(n_results, self._collection.count()),
-            include=["documents", "metadatas", "distances"],
-        )
-
-        results: list[dict[str, Any]] = []
-        documents = raw.get("documents") or [[]]
-        metadatas = raw.get("metadatas") or [[]]
-        distances = raw.get("distances") or [[]]
-
-        for doc, meta, distance in zip(documents[0], metadatas[0], distances[0]):
-            # Cosine distance → relevance (1 = identical, 0 = orthogonal).
-            relevance = max(0.0, 1.0 - float(distance))
-            if relevance < min_relevance:
-                continue
-            results.append(
-                {
-                    "document": doc,
-                    "metadata": meta or {},
-                    "relevance": relevance,
-                }
-            )
-        return results
-
-    def format_context(self, memories: list[dict[str, Any]]) -> str:
-        """Turn recalled memories into a prompt-ready context block."""
-        if not memories:
-            return ""
-        lines = ["Relevant knowledge from memory:"]
-        for i, mem in enumerate(memories, start=1):
-            lines.append(f"{i}. {mem['document']}")
-        return "\n".join(lines)
+    return "\n".join(lines)
